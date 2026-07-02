@@ -108,6 +108,7 @@ class GatewayHooks(CustomLogger):
         tenant_id = hashlib.sha256(api_key.encode()).hexdigest() if api_key else "default_tenant"
         user_id = data.pop("user_id", None) or data.get("user") or tenant_id
         model = data.get("model", "heavy-groq")
+        raw_mode = data.get("metadata", {}).get("raw_mode", False)
 
         # --- Inject system prompt ---
         system_msg = {
@@ -151,7 +152,7 @@ class GatewayHooks(CustomLogger):
         else:
             ctx.record("embed", "skipped", 0.0)
 
-        bypass_cache = data.get("metadata", {}).get("bypass_cache", False)
+        bypass_cache = data.get("metadata", {}).get("bypass_cache", False) or raw_mode
         if not vec:
             bypass_cache = True
 
@@ -273,22 +274,29 @@ class GatewayHooks(CustomLogger):
             ctx.record("memory_recall", "none", mem_ms)
 
         # --- RouteLLM MF routing (falls back to KNN if RouteLLM unavailable) ---
-        t0 = time.perf_counter()
-        complexity, router_name = routellm_classify(prompt, qdrant=qdrant, vec=vec)
-        available = get_available_providers()
-        chosen = pick_provider(available, complexity)
-        route_ms = seconds_to_ms(time.perf_counter() - t0)
-        ctx.complexity_score = complexity
-        ctx.provider_model = chosen
-        ctx.routing_saved_usd = compute_routing_save(
-            chosen, available,
-            int(len(prompt.split()) * 1.3), 150
-        )
-        ctx.record(router_name, f"{chosen} (score {complexity:.2f})", route_ms)
+        if raw_mode:
+            chosen = model
+            ctx.provider_model = chosen
+            ctx.record("router", "skipped (raw_mode)", 0.0)
+        else:
+            t0 = time.perf_counter()
+            complexity, router_name = routellm_classify(prompt, qdrant=qdrant, vec=vec)
+            available = get_available_providers()
+            chosen = pick_provider(available, complexity)
+            route_ms = seconds_to_ms(time.perf_counter() - t0)
+            ctx.complexity_score = complexity
+            ctx.provider_model = chosen
+            ctx.routing_saved_usd = compute_routing_save(
+                chosen, available,
+                int(len(prompt.split()) * 1.3), 150
+            )
+            ctx.record(router_name, f"{chosen} (score {complexity:.2f})", route_ms)
         data["model"] = chosen
 
         # --- Headroom compression ---
-        if HEADROOM_AVAILABLE:
+        if raw_mode:
+            ctx.record("headroom", "skipped (raw_mode)", 0.0)
+        elif HEADROOM_AVAILABLE:
             t0 = time.perf_counter()
             try:
                 hr_model = _HEADROOM_MODEL_MAP.get(chosen, "gpt-4o")
@@ -305,7 +313,7 @@ class GatewayHooks(CustomLogger):
 
         # --- Tool selection (skipped on follow-up requests to prevent re-triggering) ---
         t0 = time.perf_counter()
-        bypass_tool_inject = data.get("metadata", {}).get("bypass_tool_inject", False)
+        bypass_tool_inject = data.get("metadata", {}).get("bypass_tool_inject", False) or raw_mode
         if bypass_tool_inject:
             tools_to_inject = []
         else:
