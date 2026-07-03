@@ -143,11 +143,19 @@ class GatewayHooks(CustomLogger):
                 pass
 
         trace_id = (data.get("metadata") or {}).get("_tapiod_trace_id", "")
+        # Tool-continuation calls share trace_id with the turn that triggered the
+        # tool. Seed this turn's pipeline with that turn's steps so the trace
+        # shown to the client covers the whole round trip, instead of only this
+        # turn (which intentionally skips tool re-selection and would otherwise
+        # silently overwrite the original tool_select entry in the Redis side-channel).
+        prior_ctx = _ctx_store.get(trace_id) if trace_id else None
         ctx = RequestContext(
             prompt=prompt, messages=messages,
             tenant_id=tenant_id, user_id=user_id, vec=vec,
         )
         ctx._trace_id = trace_id
+        if prior_ctx is not None:
+            ctx.pipeline_trace = list(prior_ctx.pipeline_trace)
         if embed_ms > 0:
             ctx.record("embed", f"384-dim in {embed_ms:.1f}ms", embed_ms)
         else:
@@ -348,6 +356,10 @@ class GatewayHooks(CustomLogger):
             except Exception:
                 pass
             ctx.record("tool_select", ", ".join(tool_names), tool_ms)
+        elif bypass_tool_inject and prior_ctx and prior_ctx.injected_tools:
+            ctx.injected_tools = prior_ctx.injected_tools
+            tool_names = [t["function"]["name"] for t in prior_ctx.injected_tools]
+            ctx.record("tool_select", f"already selected in prior turn: {', '.join(tool_names)}", tool_ms)
         else:
             ctx.record("tool_select", "none", tool_ms)
 
