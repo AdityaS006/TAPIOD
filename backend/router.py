@@ -36,6 +36,7 @@ def load_routing_config() -> dict:
         return {
             "complexity_threshold": 0.5,
             "cache_similarity_threshold": 0.85,
+            "cache_keyword_overlap_threshold": 0.6,
             "cache_ttl_seconds": 3600,
             "tiers": {"fast": ["fast-groq"], "heavy": ["heavy-groq"]},
         }

@@ -1,9 +1,28 @@
 import hashlib
 import json
+import re
 import time
 from typing import Optional
 
 from qdrant_client.models import Filter, FieldCondition, MatchValue
+
+_STOPWORDS = {
+    "a", "an", "the", "is", "are", "was", "were", "of", "in", "on", "to",
+    "what", "s", "for", "and", "or", "do", "does", "did", "how", "can",
+    "could", "would", "should", "will", "i", "you", "it", "this", "that",
+    "please", "me", "tell", "at", "with",
+}
+
+
+def _keywords(text: str) -> set:
+    tokens = re.findall(r"[a-z0-9]+", text.lower())
+    return {t for t in tokens if t not in _STOPWORDS}
+
+
+def _keyword_overlap(a: set, b: set) -> float:
+    if not a or not b:
+        return 0.0
+    return len(a & b) / min(len(a), len(b))
 
 
 def redis_cache_key(tenant_id: str, messages: list) -> str:
@@ -31,7 +50,8 @@ def redis_set(redis_client, tenant_id: str, messages: list,
         pass
 
 
-def qdrant_cache_get(qdrant, vec: list, tenant_id: str, threshold: float = 0.85) -> Optional[str]:
+def qdrant_cache_get(qdrant, vec: list, tenant_id: str, prompt: str,
+                      threshold: float = 0.85, keyword_threshold: float = 0.6) -> Optional[str]:
     try:
         response = qdrant.query_points(
             collection_name="semantic_cache_384",
@@ -39,11 +59,15 @@ def qdrant_cache_get(qdrant, vec: list, tenant_id: str, threshold: float = 0.85)
             query_filter=Filter(
                 must=[FieldCondition(key="tenant_id", match=MatchValue(value=tenant_id))]
             ),
-            limit=1,
+            limit=5,
         )
-        points = response.points
-        if points and points[0].score > threshold:
-            return points[0].payload.get("response")
+        query_keywords = _keywords(prompt)
+        for point in response.points:
+            if point.score <= threshold:
+                continue
+            candidate_keywords = _keywords(point.payload.get("prompt", ""))
+            if _keyword_overlap(query_keywords, candidate_keywords) > keyword_threshold:
+                return point.payload.get("response")
     except Exception:
         pass
     return None

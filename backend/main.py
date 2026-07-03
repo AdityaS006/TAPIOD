@@ -1088,6 +1088,8 @@ def update_thresholds(body: dict):
         config["complexity_threshold"] = float(body["complexity_threshold"])
     if "cache_similarity_threshold" in body:
         config["cache_similarity_threshold"] = float(body["cache_similarity_threshold"])
+    if "cache_keyword_overlap_threshold" in body:
+        config["cache_keyword_overlap_threshold"] = float(body["cache_keyword_overlap_threshold"])
     if "cache_ttl_seconds" in body:
         config["cache_ttl_seconds"] = int(body["cache_ttl_seconds"])
     save_routing_config(config)
