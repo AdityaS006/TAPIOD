@@ -237,8 +237,12 @@ class GatewayHooks(CustomLogger):
         if not bypass_cache:
             config = load_routing_config()
             threshold = config.get("cache_similarity_threshold", 0.85)
+            keyword_threshold = config.get("cache_keyword_overlap_threshold", 0.6)
             t0 = time.perf_counter()
-            cached_text = qdrant_cache_get(qdrant, vec, tenant_id, threshold=threshold)
+            cached_text = qdrant_cache_get(
+                qdrant, vec, tenant_id, prompt,
+                threshold=threshold, keyword_threshold=keyword_threshold,
+            )
             qdrant_ms = seconds_to_ms(time.perf_counter() - t0)
             if cached_text:
                 ctx.cache_hit = True

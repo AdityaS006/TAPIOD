@@ -32,16 +32,34 @@ def test_qdrant_cache_get_returns_none_below_threshold():
     mock_qdrant = MagicMock()
     mock_point = MagicMock()
     mock_point.score = 0.70
-    mock_point.payload = {"response": "cached answer"}
+    mock_point.payload = {"response": "cached answer", "prompt": "capital of France"}
     mock_qdrant.query_points.return_value.points = [mock_point]
-    result = qdrant_cache_get(mock_qdrant, [0.1] * 384, "t1", threshold=0.85)
+    result = qdrant_cache_get(mock_qdrant, [0.1] * 384, "t1", "capital of France", threshold=0.85)
     assert result is None
 
 def test_qdrant_cache_get_returns_response_above_threshold():
     mock_qdrant = MagicMock()
     mock_point = MagicMock()
     mock_point.score = 0.92
-    mock_point.payload = {"response": "cached answer"}
+    mock_point.payload = {"response": "cached answer", "prompt": "capital of France"}
     mock_qdrant.query_points.return_value.points = [mock_point]
-    result = qdrant_cache_get(mock_qdrant, [0.1] * 384, "t1", threshold=0.85)
+    result = qdrant_cache_get(mock_qdrant, [0.1] * 384, "t1", "capital of France", threshold=0.85)
     assert result == "cached answer"
+
+def test_qdrant_cache_get_rejects_different_entity_despite_high_cosine():
+    mock_qdrant = MagicMock()
+    mock_point = MagicMock()
+    mock_point.score = 0.92
+    mock_point.payload = {"response": "New Delhi is the capital of India.", "prompt": "capital of India"}
+    mock_qdrant.query_points.return_value.points = [mock_point]
+    result = qdrant_cache_get(mock_qdrant, [0.1] * 384, "t1", "capital of France", threshold=0.85)
+    assert result is None
+
+def test_qdrant_cache_get_accepts_genuine_paraphrase():
+    mock_qdrant = MagicMock()
+    mock_point = MagicMock()
+    mock_point.score = 0.92
+    mock_point.payload = {"response": "Paris is the capital of France.", "prompt": "capital of France"}
+    mock_qdrant.query_points.return_value.points = [mock_point]
+    result = qdrant_cache_get(mock_qdrant, [0.1] * 384, "t1", "what's the capital of France?", threshold=0.85)
+    assert result == "Paris is the capital of France."
