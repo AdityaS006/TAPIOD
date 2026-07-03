@@ -280,17 +280,20 @@ class GatewayHooks(CustomLogger):
             ctx.record("qdrant_cache", "miss", qdrant_ms)
 
         # --- Memory recall ---
-        t0 = time.perf_counter()
-        facts = memory_retrieve(qdrant, vec, user_id, tenant_id)
-        mem_ms = seconds_to_ms(time.perf_counter() - t0)
-        if facts:
-            ctx.injected_memories = facts
-            ctx.memory_tokens_saved = estimate_memory_tokens_saved(facts)
-            block = build_memory_system_block(facts)
-            messages[0]["content"] += block
-            ctx.record("memory_recall", f"{len(facts)} facts recalled", mem_ms)
+        if not features["memory"]:
+            ctx.record("memory_recall", "skipped (disabled)", 0.0)
         else:
-            ctx.record("memory_recall", "none", mem_ms)
+            t0 = time.perf_counter()
+            facts = memory_retrieve(qdrant, vec, user_id, tenant_id)
+            mem_ms = seconds_to_ms(time.perf_counter() - t0)
+            if facts:
+                ctx.injected_memories = facts
+                ctx.memory_tokens_saved = estimate_memory_tokens_saved(facts)
+                block = build_memory_system_block(facts)
+                messages[0]["content"] += block
+                ctx.record("memory_recall", f"{len(facts)} facts recalled", mem_ms)
+            else:
+                ctx.record("memory_recall", "none", mem_ms)
 
         # --- RouteLLM MF routing (falls back to KNN if RouteLLM unavailable) ---
         if raw_mode:
@@ -390,6 +393,8 @@ class GatewayHooks(CustomLogger):
         if ctx is None:
             return response
 
+        features = get_enabled_features(load_routing_config())
+
         if isinstance(response, dict):
             response_text = response.get("choices", [{}])[0].get("message", {}).get("content", "")
         else:
@@ -444,7 +449,8 @@ class GatewayHooks(CustomLogger):
                 )
 
         asyncio.create_task(_write_cache())
-        asyncio.create_task(_write_memory())
+        if features["memory"]:
+            asyncio.create_task(_write_memory())
 
         # ── Write to DB from here (ctx is guaranteed non-None) ──────────────
         # async_log_success_event runs in LiteLLM internals and loses ctx
