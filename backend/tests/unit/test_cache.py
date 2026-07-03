@@ -77,3 +77,16 @@ def test_qdrant_cache_get_accepts_genuine_paraphrase():
     mock_qdrant.query_points.return_value.points = [mock_point]
     result = qdrant_cache_get(mock_qdrant, [0.1] * 384, "t1", "what's the capital of France?", threshold=0.85)
     assert result == "Paris is the capital of France."
+
+def test_qdrant_cache_get_rejects_different_numbers_despite_subset_overlap():
+    # "9 times 9" -> {"9", "times"} (duplicate "9" collapses in a set) is a
+    # keyword subset of "7 times 9" -> {"7", "times", "9"}, which would score
+    # overlap 1.0 under the plain set formula despite being a different
+    # calculation with a different answer. Numbers must match exactly.
+    mock_qdrant = MagicMock()
+    mock_point = MagicMock()
+    mock_point.score = 0.95
+    mock_point.payload = {"response": "9 times 9 is 81.", "prompt": "What is 9 times 9?"}
+    mock_qdrant.query_points.return_value.points = [mock_point]
+    result = qdrant_cache_get(mock_qdrant, [0.1] * 384, "t1", "What is 7 times 9?", threshold=0.85)
+    assert result is None

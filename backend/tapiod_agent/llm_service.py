@@ -125,6 +125,7 @@ class GatewayHooks(CustomLogger):
             messages[0]["content"] = system_msg["content"] + "\n\n" + messages[0].get("content", "")
 
         prompt = messages[-1].get("content", "") if isinstance(messages[-1], dict) else ""
+        has_tool_result = any(isinstance(m, dict) and m.get("role") == "tool" for m in messages)
 
         # --- Embed ONCE (wait up to 15s for Qdrant to finish initializing on cold start) ---
         vec = []
@@ -152,7 +153,10 @@ class GatewayHooks(CustomLogger):
         else:
             ctx.record("embed", "skipped", 0.0)
 
-        bypass_cache = data.get("metadata", {}).get("bypass_cache", False) or raw_mode
+        # After a tool call, messages[-1] is the tool's raw output (not the user's
+        # question), so its embedding is meaningless for cache matching and a hit
+        # would serve a cached answer that predates this turn's actual tool result.
+        bypass_cache = data.get("metadata", {}).get("bypass_cache", False) or raw_mode or has_tool_result
         if not vec:
             bypass_cache = True
 

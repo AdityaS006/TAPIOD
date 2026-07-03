@@ -22,6 +22,14 @@ def _keywords(text: str) -> set:
 def _keyword_overlap(a: set, b: set) -> float:
     if not a or not b:
         return 0.0
+    # Numbers are entities, not fuzzy content words: a set collapses repeated
+    # digits (e.g. "9 times 9" -> {"9"}), which can make one prompt's numbers
+    # look like a subset of another's ("7 times 9" -> {"7","9"}) even though
+    # they're different calculations. Require exact digit agreement first.
+    a_nums = {t for t in a if t.isdigit()}
+    b_nums = {t for t in b if t.isdigit()}
+    if a_nums != b_nums:
+        return 0.0
     return len(a & b) / min(len(a), len(b))
 
 
