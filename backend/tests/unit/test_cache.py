@@ -55,6 +55,20 @@ def test_qdrant_cache_get_rejects_different_entity_despite_high_cosine():
     result = qdrant_cache_get(mock_qdrant, [0.1] * 384, "t1", "capital of France", threshold=0.85)
     assert result is None
 
+def test_qdrant_cache_get_rejects_at_exact_overlap_threshold_boundary():
+    # "capital of France" vs "capital of India" share keyword {"capital"} out of
+    # 2 keywords each -> overlap == 0.5 exactly. Passing keyword_threshold=0.5
+    # means the gate check is `0.5 > 0.5`, which must be False (a miss). If the
+    # `>` in cache.py were ever loosened to `>=`, this would wrongly hit.
+    mock_qdrant = MagicMock()
+    mock_point = MagicMock()
+    mock_point.score = 0.92
+    mock_point.payload = {"response": "New Delhi is the capital of India.", "prompt": "capital of India"}
+    mock_qdrant.query_points.return_value.points = [mock_point]
+    result = qdrant_cache_get(mock_qdrant, [0.1] * 384, "t1", "capital of France",
+                               threshold=0.85, keyword_threshold=0.5)
+    assert result is None
+
 def test_qdrant_cache_get_accepts_genuine_paraphrase():
     mock_qdrant = MagicMock()
     mock_point = MagicMock()
