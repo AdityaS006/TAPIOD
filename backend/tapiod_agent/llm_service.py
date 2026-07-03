@@ -107,7 +107,7 @@ class GatewayHooks(CustomLogger):
                    or (user_api_key_dict.get("api_key", "") if isinstance(user_api_key_dict, dict) else ""))
         tenant_id = hashlib.sha256(api_key.encode()).hexdigest() if api_key else "default_tenant"
         user_id = data.pop("user_id", None) or data.get("user") or tenant_id
-        model = data.get("model", "heavy-groq")
+        model = data.get("model") or "heavy-groq"
         raw_mode = data.get("metadata", {}).get("raw_mode", False)
 
         # --- Inject system prompt ---
@@ -231,6 +231,7 @@ class GatewayHooks(CustomLogger):
                 data["mock_response"] = json.loads(cached)
                 data.setdefault("metadata", {})["_tapiod_req_id"] = trace_id
                 data["tenant_id"] = tenant_id
+                data["model"] = model
                 return data
             ctx.record("redis_cache", "miss", redis_ms)
 
@@ -261,6 +262,7 @@ class GatewayHooks(CustomLogger):
                 data["mock_response"] = mock
                 data.setdefault("metadata", {})["_tapiod_req_id"] = trace_id
                 data["tenant_id"] = tenant_id
+                data["model"] = model
                 return data
             ctx.record("qdrant_cache", "miss", qdrant_ms)
 
