@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { Reorder } from "framer-motion";
-import { Lock, GripVertical, CheckCircle, XCircle, Save, Trash2, ChevronRight } from "lucide-react";
+import { Lock, GripVertical, CheckCircle, XCircle, AlertTriangle, Save, Trash2, ChevronRight } from "lucide-react";
 
 const PROVIDERS = [
   { id: "anthropic", name: "Anthropic",     hint: "sk-ant-api03-..." },
@@ -45,9 +45,10 @@ export default function Config() {
   const [tiers, setTiers]             = useState<Record<string, number> | null>(null);
   const [fastTier, setFastTier]       = useState<string[]>([]);
   const [heavyTier, setHeavyTier]     = useState<string[]>([]);
-  const [keyStatuses, setKeyStatuses] = useState<{ provider: string; present: boolean }[]>([]);
+  const [keyStatuses, setKeyStatuses] = useState<{ provider: string; present: boolean; verified: boolean; checked: boolean }[]>([]);
   const [keyInputs, setKeyInputs]     = useState<Record<string, string>>({});
   const [saving, setSaving]           = useState<Record<string, boolean>>({});
+  const [keyMessages, setKeyMessages] = useState<Record<string, string>>({});
 
   const fetchAll = useCallback(async () => {
     try {
@@ -72,11 +73,18 @@ export default function Config() {
     const key = keyInputs[provider];
     if (!key) return;
     setSaving(s => ({ ...s, [provider]: true }));
-    await fetch("/api/config/keys", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ provider, key }),
-    });
+    setKeyMessages(m => ({ ...m, [provider]: "" }));
+    try {
+      const res = await fetch("/api/config/keys", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider, key }),
+      });
+      if (res.ok) {
+        const { message } = await res.json();
+        setKeyMessages(m => ({ ...m, [provider]: message ?? "" }));
+      }
+    } catch {}
     setKeyInputs(k => ({ ...k, [provider]: "" }));
     await fetchAll();
     setSaving(s => ({ ...s, [provider]: false }));
@@ -128,46 +136,72 @@ export default function Config() {
           API Keys
         </h2>
         {PROVIDERS.map(({ id, name, hint }) => {
-          const present = keyStatuses.find(k => k.provider === id)?.present ?? false;
+          const status = keyStatuses.find(k => k.provider === id);
+          const present = status?.present ?? false;
+          const verified = status?.verified ?? false;
+          const checked = status?.checked ?? false;
+          const failedCheck = checked && !verified; // explicitly tested and rejected
+          const neverChecked = present && !checked;  // e.g. set directly in .env
+          const message = keyMessages[id];
           return (
-            <div
-              key={id}
-              className="flex items-center gap-4 bg-white/5 rounded-lg p-3 border border-white/5"
-            >
-              <div className="flex items-center gap-2 w-40 shrink-0">
-                {present
-                  ? <CheckCircle size={14} className="text-[var(--accent-green)] shrink-0" />
-                  : <XCircle    size={14} className="text-[var(--text-muted)]   shrink-0" />
-                }
-                <span className="text-sm font-medium text-[var(--text-primary)]">{name}</span>
-              </div>
-              <input
-                type="password"
-                placeholder={present ? "••••••••••••••••" : hint}
-                value={keyInputs[id] ?? ""}
-                onChange={e => setKeyInputs(k => ({ ...k, [id]: e.target.value }))}
-                className="flex-1 bg-transparent border border-white/10 rounded-lg px-3 py-1.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent-purple)]"
-              />
-              <button
-                onClick={() => saveKey(id)}
-                disabled={!keyInputs[id] || saving[id]}
-                className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--accent-purple)] text-white text-xs disabled:opacity-30 shrink-0"
-              >
-                <Save size={12} /> Save
-              </button>
-              {present && (
+            <div key={id} className="flex flex-col gap-1.5">
+              <div className="flex items-center gap-4 bg-white/5 rounded-lg p-3 border border-white/5">
+                <div className="flex items-center gap-2 w-40 shrink-0">
+                  {verified
+                    ? <CheckCircle   size={14} className="text-[var(--accent-green)] shrink-0" />
+                    : failedCheck
+                    ? <XCircle       size={14} className="text-[var(--accent-red)]    shrink-0" />
+                    : neverChecked
+                    ? <AlertTriangle size={14} className="text-[var(--accent-yellow,#eab308)] shrink-0" />
+                    : <XCircle       size={14} className="text-[var(--text-muted)]   shrink-0" />
+                  }
+                  <span className="text-sm font-medium text-[var(--text-primary)]">{name}</span>
+                </div>
+                <input
+                  type="password"
+                  placeholder={present ? "••••••••••••••••" : hint}
+                  value={keyInputs[id] ?? ""}
+                  onChange={e => setKeyInputs(k => ({ ...k, [id]: e.target.value }))}
+                  className="flex-1 bg-transparent border border-white/10 rounded-lg px-3 py-1.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent-purple)]"
+                />
                 <button
-                  onClick={() => deleteKey(id)}
-                  className="text-[var(--text-muted)] hover:text-[var(--accent-red)] p-1 shrink-0"
+                  onClick={() => saveKey(id)}
+                  disabled={!keyInputs[id] || saving[id]}
+                  className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--accent-purple)] text-white text-xs disabled:opacity-30 shrink-0"
                 >
-                  <Trash2 size={14} />
+                  <Save size={12} /> {saving[id] ? "Verifying…" : "Save"}
                 </button>
+                {present && (
+                  <button
+                    onClick={() => deleteKey(id)}
+                    className="text-[var(--text-muted)] hover:text-[var(--accent-red)] p-1 shrink-0"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                )}
+              </div>
+              {message && (
+                <p className={`text-xs pl-3 ${verified ? "text-[var(--accent-green)]" : "text-[var(--accent-red)]"}`}>
+                  {message}
+                </p>
+              )}
+              {failedCheck && !message && (
+                <p className="text-xs pl-3 text-[var(--accent-red)]">
+                  Failed live verification -- excluded from the cost-savings baseline.
+                </p>
+              )}
+              {neverChecked && !message && (
+                <p className="text-xs pl-3 text-[var(--text-muted)]">
+                  Set outside the dashboard (e.g. .env) -- not yet verified. Still counted in the
+                  cost baseline; click Save to confirm it actually works.
+                </p>
               )}
             </div>
           );
         })}
         <p className="text-xs text-[var(--text-muted)] mt-1">
-          Keys are stored encrypted in PostgreSQL. They are never shown after saving.
+          Keys are stored encrypted in PostgreSQL. They are never shown after saving. A key is
+          tested with a live call when saved -- only verified keys count toward the cost-savings baseline.
         </p>
       </div>
 

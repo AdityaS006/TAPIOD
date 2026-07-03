@@ -38,7 +38,7 @@ _HEADROOM_MODEL_MAP = {
 
 from cache import redis_get, redis_set, redis_cache_key, qdrant_cache_get, qdrant_cache_set
 from memory import memory_retrieve, build_memory_system_block, memory_extract_and_store
-from router import routellm_classify, knn_classify, pick_provider, compute_routing_save, get_available_providers, load_routing_config, get_costliest_available_model
+from router import routellm_classify, knn_classify, pick_provider, compute_routing_save, get_available_providers, get_verified_providers, load_routing_config, get_costliest_available_model
 from cost import estimate_cache_save, estimate_memory_tokens_saved, seconds_to_ms
 from context import RequestContext
 from tapiod_agent.detector import execute_tool, MOCK_TOOLS
@@ -236,7 +236,7 @@ class GatewayHooks(CustomLogger):
                 ctx.cache_source = "redis"
                 ctx.cache_saved_usd = estimate_cache_save(
                     prompt,
-                    baseline_model=get_costliest_available_model(get_available_providers()),
+                    baseline_model=get_costliest_available_model(get_verified_providers()),
                 )
                 ctx.record("redis_cache", "HIT", redis_ms)
                 asyncio.create_task(_write_cache_hit_trace(ctx, trace_id))
@@ -263,7 +263,7 @@ class GatewayHooks(CustomLogger):
                 ctx.cache_source = "qdrant"
                 ctx.cache_saved_usd = estimate_cache_save(
                     prompt,
-                    baseline_model=get_costliest_available_model(get_available_providers()),
+                    baseline_model=get_costliest_available_model(get_verified_providers()),
                 )
                 ctx.record("qdrant_cache", "HIT", qdrant_ms)
                 mock = {"choices": [{"message": {"role": "assistant", "content": cached_text}}],
@@ -305,7 +305,7 @@ class GatewayHooks(CustomLogger):
             ctx.complexity_score = complexity
             ctx.provider_model = chosen
             ctx.routing_saved_usd = compute_routing_save(
-                chosen, available,
+                chosen, get_verified_providers(),
                 int(len(prompt.split()) * 1.3), 150
             )
             ctx.record(router_name, f"{chosen} (score {complexity:.2f})", route_ms)

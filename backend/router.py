@@ -134,6 +134,70 @@ def get_available_providers() -> list[str]:
     return available or ["heavy-groq"]
 
 
+# ── Verified-key tracking (for cost-baseline estimation only) ────────────────
+# A key merely being present in the environment doesn't mean it authenticates
+# (e.g. a placeholder/fake value pasted into the dashboard). Routing itself
+# still uses get_available_providers() above unchanged -- a bad key there just
+# fails the real call, same as before. But the "money saved" baseline must not
+# be inflated by a provider the user doesn't actually have working access to,
+# so baseline estimation uses this stricter, verified-only view instead.
+#
+# Tri-state per provider: True (confirmed working), False (explicitly checked
+# and failed), or absent (never checked -- e.g. a key set directly in .env,
+# bypassing the dashboard save flow that triggers validation). A provider that
+# was never checked is treated as available, same as the old presence-only
+# behavior, so .env-only setups aren't penalized. A provider that WAS checked
+# and failed is always excluded, regardless of what other providers look like.
+_provider_verification_state: dict[str, bool] = {}
+
+_PROVIDER_ALIASES = [
+    ("groq",      "GROQ_API_KEY",      ["fast-groq", "heavy-groq"]),
+    ("gemini",    "GEMINI_API_KEY",    ["fast-gemini", "heavy-gemini"]),
+    ("openai",    "OPENAI_API_KEY",    ["fast-openai", "heavy-openai"]),
+    ("anthropic", "ANTHROPIC_API_KEY", ["fast-anthropic", "heavy-anthropic"]),
+]
+
+
+def set_provider_verified(provider: str, verified: bool):
+    _provider_verification_state[provider] = verified
+
+
+def get_verified_providers() -> list[str]:
+    """Like get_available_providers(), but excludes any provider whose key was
+    explicitly checked (via validate_provider_key) and failed to authenticate."""
+    available = []
+    for provider, env_var, aliases in _PROVIDER_ALIASES:
+        if not os.getenv(env_var):
+            continue
+        if _provider_verification_state.get(provider) is False:
+            continue  # checked and confirmed invalid -- never include
+        available += aliases
+    return available or ["heavy-groq"]
+
+
+async def validate_provider_key(provider: str, key: str) -> tuple[bool, str]:
+    """Fire one minimal real completion call to confirm a provider key
+    authenticates. Returns (verified, human-readable reason)."""
+    model = MODEL_MAP.get(f"fast-{provider}")
+    if not model:
+        return False, f"Unknown provider '{provider}'"
+    try:
+        import litellm
+        await litellm.acompletion(
+            model=model,
+            messages=[{"role": "user", "content": "hi"}],
+            max_tokens=1,
+            api_key=key,
+        )
+        return True, "Key verified"
+    except litellm.AuthenticationError:
+        return False, "Authentication failed: invalid API key"
+    except litellm.RateLimitError:
+        return True, "Key valid (rate-limited during verification call)"
+    except Exception as e:
+        return False, f"Could not verify key: {type(e).__name__}"
+
+
 def pick_provider(available: list[str], complexity_score: float) -> str:
     config = load_routing_config()
     threshold = config.get("complexity_threshold", 0.5)

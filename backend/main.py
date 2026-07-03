@@ -57,7 +57,8 @@ from memory import memory_retrieve, build_memory_system_block, memory_extract_an
 from router import (routellm_classify, knn_classify, pick_provider,
                     get_available_providers, compute_routing_save,
                     load_routing_config, save_routing_config,
-                    get_costliest_available_model)
+                    get_costliest_available_model,
+                    validate_provider_key, set_provider_verified)
 from cost import estimate_cache_save, estimate_memory_tokens_saved, seconds_to_ms
 from tapiod_agent.detector import execute_tool, MOCK_TOOLS
 
@@ -182,20 +183,44 @@ async def _restore_provider_keys():
         from crypto import decrypt_key
         conn = await asyncpg.connect(DB_DSN)
         rows = await conn.fetch(
-            "SELECT provider, enc_key FROM provider_keys WHERE tenant_id = 'default_tenant'"
+            "SELECT provider, enc_key, verified FROM provider_keys WHERE tenant_id = 'default_tenant'"
         )
-        await conn.close()
         restored = []
+        to_verify = []  # (provider, plaintext_key) not yet confirmed to authenticate
         for row in rows:
             env_var = PROVIDER_ENV_MAP.get(row["provider"])
             if env_var:
                 try:
-                    os.environ[env_var] = decrypt_key(row["enc_key"])
+                    plaintext = decrypt_key(row["enc_key"])
+                    os.environ[env_var] = plaintext
                     restored.append(row["provider"])
+                    if row["verified"]:
+                        set_provider_verified(row["provider"], True)
+                    else:
+                        to_verify.append((row["provider"], plaintext))
                 except Exception:
                     pass
         if restored:
             print(f"[Startup] Restored API keys for: {', '.join(restored)}")
+
+        # Keys added before this feature existed (or edited directly in .env)
+        # start out unverified -- confirm them once now instead of leaving the
+        # cost baseline permanently starved until someone re-saves via the UI.
+        if to_verify:
+            results = await asyncio.gather(
+                *(validate_provider_key(p, k) for p, k in to_verify),
+                return_exceptions=True,
+            )
+            for (provider, _), result in zip(to_verify, results):
+                verified = isinstance(result, tuple) and result[0]
+                set_provider_verified(provider, verified)
+                await conn.execute(
+                    "UPDATE provider_keys SET verified = $1 WHERE tenant_id = $2 AND provider = $3",
+                    verified, "default_tenant", provider,
+                )
+            print(f"[Startup] Verified provider keys: "
+                  f"{', '.join(p for p, r in zip([p for p, _ in to_verify], results) if isinstance(r, tuple) and r[0]) or 'none'}")
+        await conn.close()
     except Exception as e:
         print(f"[Startup] Could not restore provider keys: {e}")
 
@@ -241,6 +266,7 @@ async def init_db():
                 created_at  TIMESTAMP DEFAULT NOW(),
                 PRIMARY KEY (tenant_id, provider)
             );
+            ALTER TABLE provider_keys ADD COLUMN IF NOT EXISTS verified BOOLEAN DEFAULT FALSE;
         ''')
         await conn.close()
         print("PostgreSQL Database Initialized Successfully!")
@@ -786,8 +812,25 @@ class ProviderKeyRequest(BaseModel):
 
 @app.get("/api/config/keys")
 async def list_provider_keys():
+    conn = await asyncpg.connect(DB_DSN)
+    rows = await conn.fetch(
+        "SELECT provider, verified FROM provider_keys WHERE tenant_id = 'default_tenant'"
+    )
+    await conn.close()
+    # A provider with no row here was never run through the dashboard's
+    # save/validate flow (e.g. its key was set directly in .env) -- distinct
+    # from a row that exists with verified=False (explicitly failed a live
+    # check). Both look "not verified" but only the latter is excluded from
+    # the cost baseline; conflating them would mislabel a working env-only
+    # key as excluded when it isn't.
+    checked_by_provider = {row["provider"]: row["verified"] for row in rows}
     return [
-        {"provider": p, "present": bool(os.getenv(env))}
+        {
+            "provider": p,
+            "present": bool(os.getenv(env)),
+            "verified": bool(checked_by_provider.get(p, False)),
+            "checked": p in checked_by_provider,
+        }
         for p, env in PROVIDER_ENV_MAP.items()
     ]
 
@@ -850,20 +893,27 @@ async def _reload_litellm() -> None:
 async def save_provider_key(req: ProviderKeyRequest):
     from crypto import encrypt_key
     enc = encrypt_key(req.key)
+
+    # Confirm the key actually authenticates before it can count toward the
+    # cost baseline -- a placeholder/fake key would otherwise silently make
+    # the costliest provider "available" and inflate the savings numbers.
+    verified, message = await validate_provider_key(req.provider, req.key)
+
     conn = await asyncpg.connect(DB_DSN)
     await conn.execute(
-        """INSERT INTO provider_keys (tenant_id, provider, enc_key)
-           VALUES ($1, $2, $3)
-           ON CONFLICT (tenant_id, provider) DO UPDATE SET enc_key = $3, created_at = NOW()""",
-        "default_tenant", req.provider, enc,
+        """INSERT INTO provider_keys (tenant_id, provider, enc_key, verified)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (tenant_id, provider) DO UPDATE SET enc_key = $3, verified = $4, created_at = NOW()""",
+        "default_tenant", req.provider, enc, verified,
     )
     await conn.close()
+    set_provider_verified(req.provider, verified)
     env_var = PROVIDER_ENV_MAP.get(req.provider)
     if env_var:
         os.environ[env_var] = req.key
         _write_to_env_file(env_var, req.key)
     asyncio.create_task(_reload_litellm())
-    return {"status": "ok"}
+    return {"status": "ok", "verified": verified, "message": message}
 
 
 @app.delete("/api/config/keys/{provider}")
@@ -874,6 +924,7 @@ async def delete_provider_key(provider: str):
         "default_tenant", provider,
     )
     await conn.close()
+    set_provider_verified(provider, False)
     env_var = PROVIDER_ENV_MAP.get(provider)
     if env_var:
         if env_var in os.environ:
