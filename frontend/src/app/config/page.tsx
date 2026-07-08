@@ -22,7 +22,8 @@ const SliderRow = ({
   label, configKey, min, max, step, unit, tiers, updateThreshold,
 }: {
   label: string; configKey: string; min: number; max: number; step: number; unit: string;
-  tiers: Record<string, number> | null; updateThreshold: (key: string, val: number) => void;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  tiers: Record<string, any> | null; updateThreshold: (key: string, val: number) => void;
 }) => {
   const val = tiers?.[configKey] ?? (configKey === "complexity_threshold" ? 0.5 : 0.85);
   return (
@@ -41,8 +42,39 @@ const SliderRow = ({
   );
 };
 
+const ToggleRow = ({
+  label, featureKey, features, updateFeature,
+}: {
+  label: string; featureKey: string;
+  features: Record<string, boolean> | undefined; updateFeature: (key: string, val: boolean) => void;
+}) => {
+  const enabled = features?.[featureKey] ?? true;
+  return (
+    <div className="flex items-center justify-between gap-6">
+      <span className="text-sm text-[var(--text-secondary)]">{label}</span>
+      <button
+        role="switch"
+        aria-checked={enabled}
+        onClick={() => updateFeature(featureKey, !enabled)}
+        className={`w-10 h-5 rounded-full border transition-colors relative shrink-0 ${
+          enabled
+            ? "bg-[var(--accent-purple)] border-[var(--accent-purple)]"
+            : "bg-white/10 border-white/10"
+        }`}
+      >
+        <span
+          className={`absolute top-0.5 left-0.5 w-3.5 h-3.5 rounded-full bg-white transition-transform ${
+            enabled ? "translate-x-5" : "translate-x-0"
+          }`}
+        />
+      </button>
+    </div>
+  );
+};
+
 export default function Config() {
-  const [tiers, setTiers]             = useState<Record<string, number> | null>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const [tiers, setTiers]             = useState<Record<string, any> | null>(null);
   const [fastTier, setFastTier]       = useState<string[]>([]);
   const [heavyTier, setHeavyTier]     = useState<string[]>([]);
   const [keyStatuses, setKeyStatuses] = useState<{ provider: string; present: boolean; verified: boolean; checked: boolean }[]>([]);
@@ -119,7 +151,14 @@ export default function Config() {
     await fetchAll();
   };
 
-
+  const updateFeature = async (key: string, value: boolean) => {
+    await fetch("/api/config/thresholds", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ features: { [key]: value } }),
+    });
+    await fetchAll();
+  };
 
   return (
     <div className="flex flex-col gap-8 pb-8">
@@ -325,6 +364,21 @@ export default function Config() {
         />
       </div>
 
+      {/* Pipeline Features */}
+      <div className="glass-panel p-6 flex flex-col gap-4">
+        <h2 className="text-sm font-semibold uppercase tracking-widest text-[var(--text-secondary)]">
+          Pipeline Features
+        </h2>
+        <ToggleRow label="Semantic caching (Redis + Qdrant)" featureKey="caching" features={tiers?.features} updateFeature={updateFeature} />
+        <ToggleRow label="Smart routing (RouteLLM complexity classification)" featureKey="routing" features={tiers?.features} updateFeature={updateFeature} />
+        <ToggleRow label="Headroom context compression" featureKey="headroom" features={tiers?.features} updateFeature={updateFeature} />
+        <ToggleRow label="Memory recall & extraction" featureKey="memory" features={tiers?.features} updateFeature={updateFeature} />
+        <ToggleRow label="Dynamic tool injection" featureKey="tool_injection" features={tiers?.features} updateFeature={updateFeature} />
+        <p className="text-xs text-[var(--text-muted)] mt-1">
+          Turning a feature off takes effect on the next request, no restart needed.
+        </p>
+      </div>
+
       {/* Guardrails — Coming Soon */}
       <div className="glass-panel p-6 flex flex-col gap-4 opacity-70">
         <h2 className="text-sm font-semibold uppercase tracking-widest text-[var(--text-secondary)] flex items-center gap-2">
@@ -347,6 +401,17 @@ export default function Config() {
         <COMING_SOON_TOGGLE label="Mask credit card numbers" />
         <COMING_SOON_TOGGLE label="Restore PII in response" />
         <p className="text-xs text-[var(--text-muted)] mt-2">Powered by Microsoft Presidio</p>
+      </div>
+
+      {/* Prompt Injection Safety — Coming Soon */}
+      <div className="glass-panel p-6 flex flex-col gap-4 opacity-70">
+        <h2 className="text-sm font-semibold uppercase tracking-widest text-[var(--text-secondary)] flex items-center gap-2">
+          <Lock size={14} /> Prompt Injection Safety
+          <span className="text-xs bg-white/10 rounded px-2 py-0.5 ml-1">Coming Soon</span>
+        </h2>
+        <COMING_SOON_TOGGLE label="Detect injected instructions in user input" />
+        <COMING_SOON_TOGGLE label="Detect jailbreak attempts" />
+        <COMING_SOON_TOGGLE label="Sanitize tool/RAG content before it reaches the model" />
       </div>
     </div>
   );
