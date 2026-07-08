@@ -38,7 +38,7 @@ _HEADROOM_MODEL_MAP = {
 
 from cache import redis_get, redis_set, redis_cache_key, qdrant_cache_get, qdrant_cache_set
 from memory import memory_retrieve, build_memory_system_block, memory_extract_and_store
-from router import routellm_classify, knn_classify, pick_provider, compute_routing_save, get_available_providers, get_verified_providers, load_routing_config, get_costliest_available_model
+from router import routellm_classify, knn_classify, pick_provider, compute_routing_save, get_available_providers, get_verified_providers, load_routing_config, get_costliest_available_model, get_enabled_features
 from cost import estimate_cache_save, estimate_memory_tokens_saved, seconds_to_ms
 from context import RequestContext
 from tapiod_agent.detector import execute_tool, MOCK_TOOLS
@@ -109,6 +109,8 @@ class GatewayHooks(CustomLogger):
         user_id = data.pop("user_id", None) or data.get("user") or tenant_id
         model = data.get("model") or "heavy-groq"
         raw_mode = data.get("metadata", {}).get("raw_mode", False)
+        config = load_routing_config()
+        features = get_enabled_features(config)
 
         # --- Inject system prompt ---
         system_msg = {
@@ -164,7 +166,8 @@ class GatewayHooks(CustomLogger):
         # After a tool call, messages[-1] is the tool's raw output (not the user's
         # question), so its embedding is meaningless for cache matching and a hit
         # would serve a cached answer that predates this turn's actual tool result.
-        bypass_cache = data.get("metadata", {}).get("bypass_cache", False) or raw_mode or has_tool_result
+        bypass_cache = (data.get("metadata", {}).get("bypass_cache", False) or raw_mode
+                         or has_tool_result or not features["caching"])
         if not vec:
             bypass_cache = True
 
@@ -177,7 +180,6 @@ class GatewayHooks(CustomLogger):
                     pass
             if qdrant is not None:
                 try:
-                    config = load_routing_config()
                     threshold = config.get("cache_similarity_threshold", 0.85)
                     resp = qdrant.query_points(
                         collection_name="semantic_cache_384",
@@ -249,7 +251,6 @@ class GatewayHooks(CustomLogger):
 
         # --- L2: Qdrant semantic cache ---
         if not bypass_cache:
-            config = load_routing_config()
             threshold = config.get("cache_similarity_threshold", 0.85)
             keyword_threshold = config.get("cache_keyword_overlap_threshold", 0.6)
             t0 = time.perf_counter()
@@ -279,23 +280,37 @@ class GatewayHooks(CustomLogger):
             ctx.record("qdrant_cache", "miss", qdrant_ms)
 
         # --- Memory recall ---
-        t0 = time.perf_counter()
-        facts = memory_retrieve(qdrant, vec, user_id, tenant_id)
-        mem_ms = seconds_to_ms(time.perf_counter() - t0)
-        if facts:
-            ctx.injected_memories = facts
-            ctx.memory_tokens_saved = estimate_memory_tokens_saved(facts)
-            block = build_memory_system_block(facts)
-            messages[0]["content"] += block
-            ctx.record("memory_recall", f"{len(facts)} facts recalled", mem_ms)
+        if not features["memory"]:
+            ctx.record("memory_recall", "skipped (disabled)", 0.0)
         else:
-            ctx.record("memory_recall", "none", mem_ms)
+            t0 = time.perf_counter()
+            facts = memory_retrieve(qdrant, vec, user_id, tenant_id)
+            mem_ms = seconds_to_ms(time.perf_counter() - t0)
+            if facts:
+                ctx.injected_memories = facts
+                ctx.memory_tokens_saved = estimate_memory_tokens_saved(facts)
+                block = build_memory_system_block(facts)
+                messages[0]["content"] += block
+                ctx.record("memory_recall", f"{len(facts)} facts recalled", mem_ms)
+            else:
+                ctx.record("memory_recall", "none", mem_ms)
 
         # --- RouteLLM MF routing (falls back to KNN if RouteLLM unavailable) ---
         if raw_mode:
             chosen = model
             ctx.provider_model = chosen
             ctx.record("router", "skipped (raw_mode)", 0.0)
+        elif not features["routing"]:
+            t0 = time.perf_counter()
+            available = get_available_providers()
+            chosen = pick_provider(available, 0.0)  # 0.0 always resolves the fast tier
+            route_ms = seconds_to_ms(time.perf_counter() - t0)
+            ctx.provider_model = chosen
+            ctx.routing_saved_usd = compute_routing_save(
+                chosen, get_verified_providers(),
+                int(len(prompt.split()) * 1.3), 150
+            )
+            ctx.record("router", f"{chosen} (routing disabled)", route_ms)
         else:
             t0 = time.perf_counter()
             complexity, router_name = routellm_classify(prompt, qdrant=qdrant, vec=vec)
@@ -314,6 +329,8 @@ class GatewayHooks(CustomLogger):
         # --- Headroom compression ---
         if raw_mode:
             ctx.record("headroom", "skipped (raw_mode)", 0.0)
+        elif not features["headroom"]:
+            ctx.record("headroom", "skipped (disabled)", 0.0)
         elif HEADROOM_AVAILABLE:
             t0 = time.perf_counter()
             try:
@@ -331,7 +348,8 @@ class GatewayHooks(CustomLogger):
 
         # --- Tool selection (skipped on follow-up requests to prevent re-triggering) ---
         t0 = time.perf_counter()
-        bypass_tool_inject = data.get("metadata", {}).get("bypass_tool_inject", False) or raw_mode
+        bypass_tool_inject = (data.get("metadata", {}).get("bypass_tool_inject", False)
+                               or raw_mode or not features["tool_injection"])
         if bypass_tool_inject:
             tools_to_inject = []
         else:
@@ -374,6 +392,8 @@ class GatewayHooks(CustomLogger):
         ctx: Optional[RequestContext] = _ctx_store.get(req_id) if req_id else None
         if ctx is None:
             return response
+
+        features = get_enabled_features(load_routing_config())
 
         if isinstance(response, dict):
             response_text = response.get("choices", [{}])[0].get("message", {}).get("content", "")
@@ -429,7 +449,8 @@ class GatewayHooks(CustomLogger):
                 )
 
         asyncio.create_task(_write_cache())
-        asyncio.create_task(_write_memory())
+        if features["memory"]:
+            asyncio.create_task(_write_memory())
 
         # ── Write to DB from here (ctx is guaranteed non-None) ──────────────
         # async_log_success_event runs in LiteLLM internals and loses ctx

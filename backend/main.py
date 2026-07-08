@@ -58,7 +58,8 @@ from router import (routellm_classify, knn_classify, pick_provider,
                     get_available_providers, compute_routing_save,
                     load_routing_config, save_routing_config,
                     get_costliest_available_model,
-                    validate_provider_key, set_provider_verified)
+                    validate_provider_key, set_provider_verified,
+                    DEFAULT_FEATURES)
 from cost import estimate_cache_save, estimate_memory_tokens_saved, seconds_to_ms
 from tapiod_agent.detector import execute_tool, MOCK_TOOLS
 
@@ -1143,6 +1144,11 @@ def update_thresholds(body: dict):
         config["cache_keyword_overlap_threshold"] = float(body["cache_keyword_overlap_threshold"])
     if "cache_ttl_seconds" in body:
         config["cache_ttl_seconds"] = int(body["cache_ttl_seconds"])
+    if "features" in body and isinstance(body["features"], dict):
+        config.setdefault("features", dict(DEFAULT_FEATURES))
+        for key, value in body["features"].items():
+            if key in DEFAULT_FEATURES:
+                config["features"][key] = bool(value)
     save_routing_config(config)
     return config
 

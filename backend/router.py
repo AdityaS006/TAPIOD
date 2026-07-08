@@ -28,6 +28,22 @@ MODEL_MAP = {
 _CONFIG_PATH = Path(__file__).parent / "routing_config.json"
 
 
+DEFAULT_FEATURES = {
+    "caching": True,
+    "routing": True,
+    "headroom": True,
+    "memory": True,
+    "tool_injection": True,
+}
+
+
+def get_enabled_features(config: dict) -> dict:
+    """Merge a config's "features" dict over the defaults, so a config file
+    that predates this feature (or only overrides one flag) still behaves
+    as if every other feature is enabled."""
+    return {**DEFAULT_FEATURES, **config.get("features", {})}
+
+
 def load_routing_config() -> dict:
     try:
         with open(_CONFIG_PATH) as f:
@@ -38,6 +54,7 @@ def load_routing_config() -> dict:
             "cache_similarity_threshold": 0.85,
             "cache_keyword_overlap_threshold": 0.6,
             "cache_ttl_seconds": 3600,
+            "features": dict(DEFAULT_FEATURES),
             "tiers": {"fast": ["fast-groq"], "heavy": ["heavy-groq"]},
         }
 

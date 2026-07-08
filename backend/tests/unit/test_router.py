@@ -92,3 +92,25 @@ def test_pick_provider_skips_unavailable_priority_entries(monkeypatch):
     available = ["fast-groq", "heavy-groq", "heavy-openai"]  # no heavy-anthropic
     provider = pick_provider(available, complexity_score=0.8)
     assert provider == "heavy-openai"
+
+def test_get_enabled_features_defaults_all_true():
+    from router import get_enabled_features
+    assert get_enabled_features({}) == {
+        "caching": True, "routing": True, "headroom": True,
+        "memory": True, "tool_injection": True,
+    }
+
+def test_get_enabled_features_merges_partial_override():
+    from router import get_enabled_features
+    result = get_enabled_features({"features": {"caching": False}})
+    assert result["caching"] is False
+    assert result["routing"] is True
+    assert result["headroom"] is True
+    assert result["memory"] is True
+    assert result["tool_injection"] is True
+
+def test_load_routing_config_fallback_includes_features(monkeypatch):
+    import router
+    monkeypatch.setattr(router, "_CONFIG_PATH", "/nonexistent/path/routing_config.json")
+    config = router.load_routing_config()
+    assert config["features"] == router.DEFAULT_FEATURES

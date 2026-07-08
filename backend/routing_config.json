@@ -3,6 +3,13 @@
   "cache_similarity_threshold": 0.85,
   "cache_keyword_overlap_threshold": 0.6,
   "cache_ttl_seconds": 3600,
+  "features": {
+    "caching": true,
+    "routing": true,
+    "headroom": true,
+    "memory": true,
+    "tool_injection": true
+  },
   "tiers": {
     "fast": [
       "fast-openai",
